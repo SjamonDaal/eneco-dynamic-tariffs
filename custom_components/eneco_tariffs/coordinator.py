@@ -246,7 +246,7 @@ class EnecoApiClient:
                 elif name == "authenticator":
                     options = field.get("options", [])
                     flat_options = [
-                        _flatten_authenticator_option(o.get("value")) for o in options
+                        self._flatten_authenticator_option(o.get("value")) for o in options
                     ]
                     chosen = next(
                         (f for f in flat_options if isinstance(f, dict) and f.get("methodType") == "password"),
