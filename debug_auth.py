@@ -28,6 +28,18 @@ ENECO_WEB_BASE = "https://www.eneco.nl"
 OKTA_BASE = "https://inloggen.eneco.nl"
 
 
+def _flatten_authenticator_option(value: Any) -> dict | None:
+    if not isinstance(value, dict):
+        return None
+    if "form" in value:
+        return {
+            fv["name"]: fv["value"]
+            for fv in value["form"].get("value", [])
+            if "name" in fv and "value" in fv
+        }
+    return value
+
+
 def _unescape_okta(s: str) -> str:
     return re.sub(r"\\x([0-9a-fA-F]{2})", lambda m: chr(int(m.group(1), 16)), s)
 
@@ -56,13 +68,15 @@ def show_state(state: dict, step: int) -> None:
     for rem in state.get("remediation", {}).get("value", []):
         print(f"  form '{rem.get('name')}' → {rem.get('href')}")
         for field in rem.get("value", []):
-            opts = f", options={[o.get('label') for o in field.get('options', [])]}" if field.get("options") else ""
             print(
                 f"    field name={field.get('name')!r:30s} "
                 f"secret={str(field.get('secret', False)):5s} "
                 f"has_value={str('value' in field):5s}"
-                f"{opts}"
             )
+            if field.get("options"):
+                print(f"      options (full):")
+                for opt in field["options"]:
+                    print(f"        label={opt.get('label')!r:25s} value={json.dumps(opt.get('value'), default=str)}")
 
 
 async def main() -> None:
@@ -71,7 +85,10 @@ async def main() -> None:
     username = os.environ.get("ENECO_USER") or input("Email address: ")
     password = os.environ.get("ENECO_PASS") or getpass.getpass("Password: ")
 
-    async with aiohttp.ClientSession(cookie_jar=aiohttp.CookieJar()) as session:
+    async with aiohttp.ClientSession(
+        cookie_jar=aiohttp.CookieJar(),
+        headers={"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36"},
+    ) as session:
 
         # ── Step 1 ────────────────────────────────────────────────────
         section("1  Load mijn-eneco (seed cookies)")
@@ -157,14 +174,10 @@ async def main() -> None:
                     password_submitted = True
                 elif name == "authenticator":
                     options = field.get("options", [])
+                    flat_options = [_flatten_authenticator_option(o.get("value")) for o in options]
                     chosen = next(
-                        (
-                            opt["value"]
-                            for opt in options
-                            if isinstance(opt.get("value"), dict)
-                            and opt["value"].get("methodType") == "password"
-                        ),
-                        options[0]["value"] if options else None,
+                        (f for f in flat_options if isinstance(f, dict) and f.get("methodType") == "password"),
+                        flat_options[0] if flat_options else None,
                     )
                     if chosen is not None:
                         post[name] = chosen

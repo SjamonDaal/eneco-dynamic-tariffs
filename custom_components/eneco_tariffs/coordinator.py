@@ -51,6 +51,9 @@ class EnecoApiClient:
             self._session = aiohttp.ClientSession(
                 cookie_jar=aiohttp.CookieJar(),
                 timeout=aiohttp.ClientTimeout(total=30, connect=10),
+                headers={
+                    "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36"
+                },
             )
         return self._session
 
@@ -155,6 +158,24 @@ class EnecoApiClient:
         self._pending_totp_state = None
         await self._finalise_auth(session, state)
 
+    @staticmethod
+    def _flatten_authenticator_option(value: Any) -> dict[str, Any] | None:
+        """Normalize an Okta IDX authenticator option value to a flat dict.
+
+        Okta IDX returns options in a nested form structure:
+          {"form": {"value": [{"name": "id", "value": "..."}, {"name": "methodType", "value": "..."}]}}
+        We need to flatten this to {"id": "...", "methodType": "..."} before posting.
+        """
+        if not isinstance(value, dict):
+            return None
+        if "form" in value:
+            return {
+                fv["name"]: fv["value"]
+                for fv in value["form"].get("value", [])
+                if "name" in fv and "value" in fv
+            }
+        return value
+
     async def _run_auth_loop(
         self,
         session: aiohttp.ClientSession,
@@ -224,15 +245,14 @@ class EnecoApiClient:
                     password_submitted = True
                 elif name == "authenticator":
                     options = field.get("options", [])
+                    flat_options = [
+                        _flatten_authenticator_option(o.get("value")) for o in options
+                    ]
                     chosen = next(
-                        (
-                            opt["value"]
-                            for opt in options
-                            if isinstance(opt.get("value"), dict)
-                            and opt["value"].get("methodType") == "password"
-                        ),
-                        options[0]["value"] if options else None,
+                        (f for f in flat_options if isinstance(f, dict) and f.get("methodType") == "password"),
+                        flat_options[0] if flat_options else None,
                     )
+                    _LOGGER.debug("Okta authenticator chosen: %s", chosen)
                     if chosen is not None:
                         post[name] = chosen
                 elif "value" in field and not is_secret:
