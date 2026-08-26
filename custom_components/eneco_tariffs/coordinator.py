@@ -312,44 +312,72 @@ class EnecoApiClient:
     # ------------------------------------------------------------------
 
     def get_session_cookies(self) -> list[dict[str, str]]:
-        """Return current session cookies as a JSON-serialisable list."""
+        """Return current session cookies as a JSON-serialisable list.
+
+        Preserves the host each cookie was set on so restoration can associate
+        it with the correct domain — including cookies that have no explicit
+        Domain attribute in their Set-Cookie header.
+        """
         if not self._session or self._session.closed:
             return []
         cookies = []
-        for cookie in self._session.cookie_jar:
-            # aiohttp CookieJar yields Morsel objects: name is .key,
-            # domain/path are accessed as dict items, not attributes
-            cookies.append(
-                {
-                    "name": cookie.key,
-                    "value": cookie.value,
-                    "domain": cookie.get("domain") or "",
-                    "path": cookie.get("path") or "/",
-                }
-            )
+        jar = self._session.cookie_jar
+        try:
+            # aiohttp stores cookies as {host: SimpleCookie} internally.
+            # Iterating this way gives us the host context that the public
+            # iterator drops, which is essential for domain-less cookies.
+            for host, simple_cookie in jar._cookies.items():
+                for name, morsel in simple_cookie.items():
+                    cookies.append(
+                        {
+                            "name": name,
+                            "value": morsel.value,
+                            "url": f"https://{host}/",
+                            "domain": morsel.get("domain") or "",
+                            "path": morsel.get("path") or "/",
+                        }
+                    )
+        except AttributeError:
+            # Fallback if aiohttp internals change
+            for cookie in jar:
+                cookies.append(
+                    {
+                        "name": cookie.key,
+                        "value": cookie.value,
+                        "domain": cookie.get("domain") or "",
+                        "path": cookie.get("path") or "/",
+                    }
+                )
         return cookies
 
     async def restore_session_cookies(self, cookies: list[dict[str, str]]) -> None:
         """Load stored cookies into the session jar."""
         session = await self._get_session()
         for c in cookies:
+            url_str = c.get("url", "")
             domain = c.get("domain", "").lstrip(".")
-            if domain:
+            if url_str:
+                url = URL(url_str)
+            elif domain:
                 url = URL(f"https://{domain}/")
-                session.cookie_jar.update_cookies({c["name"]: c["value"]}, url)
+            else:
+                continue
+            session.cookie_jar.update_cookies({c["name"]: c["value"]}, url)
 
-    async def refresh_token_from_session(self) -> bool:
+    async def refresh_token_from_session(self) -> bool | None:
         """Obtain a fresh idToken from the NextAuth session endpoint.
 
-        Returns True if the stored session is still valid and credentials were
-        successfully refreshed without requiring TOTP.
+        Returns:
+            True  — session valid, token refreshed
+            False — session has expired (server responded but no token found)
+            None  — could not reach the server (network / timeout error)
         """
         session = await self._get_session()
         try:
             async with session.get(f"{ENECO_WEB_BASE}/api/auth/session") as resp:
                 if resp.status != 200:
                     _LOGGER.debug("Session endpoint returned %d", resp.status)
-                    return False
+                    return None
                 data = await resp.json(content_type=None)
 
             _LOGGER.debug("NextAuth session response: %s", data)
@@ -360,7 +388,7 @@ class EnecoApiClient:
                 or data.get("user", {}).get("idToken")
             )
             if not id_token:
-                return False
+                return False  # Server responded but session is gone
 
             self._token = id_token
 
@@ -374,7 +402,7 @@ class EnecoApiClient:
 
         except Exception as err:
             _LOGGER.debug("Session refresh failed: %s", err)
-            return False
+            return None
 
     # ------------------------------------------------------------------
     # Data endpoints
@@ -463,6 +491,25 @@ class EnecoCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         try:
             if not self._authenticated:
                 await self._authenticate()
+            else:
+                # Proactively refresh the token on every cycle so the session
+                # stays alive and we catch expiry before hitting a 401.
+                refresh = await self._client.refresh_token_from_session()
+                if refresh is True:
+                    # Session still valid — persist the refreshed cookies
+                    await self._save_cookies()
+                elif refresh is False:
+                    # Session has expired — full re-auth before fetching
+                    _LOGGER.debug("Session expired, re-authenticating proactively")
+                    self._authenticated = False
+                    await self._client.close()
+                    self._client = EnecoApiClient()
+                    self.hass.config_entries.async_update_entry(
+                        self.entry,
+                        data={k: v for k, v in self.entry.data.items() if k != CONF_SESSION_COOKIES},
+                    )
+                    await self._authenticate()
+                # refresh is None → network error, proceed with existing token
             return await self._fetch_data()
 
         except EnecoAuthError as err:
@@ -494,7 +541,7 @@ class EnecoCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         if stored_cookies:
             await self._client.restore_session_cookies(stored_cookies)
-            if await self._client.refresh_token_from_session():
+            if await self._client.refresh_token_from_session() is True:
                 _LOGGER.debug("Eneco session restored from stored cookies")
                 self._authenticated = True
                 return
