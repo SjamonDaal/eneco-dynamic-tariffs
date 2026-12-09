@@ -191,7 +191,7 @@ class EnecoApiClient:
             remediation_names = [
                 r.get("name") for r in state.get("remediation", {}).get("value", [])
             ]
-            _LOGGER.warning(
+            _LOGGER.debug(
                 "Eneco IDX step %d — top-level keys: %s | remediations: %s",
                 i,
                 list(state.keys()),
@@ -200,7 +200,7 @@ class EnecoApiClient:
             # Log field names inside each form (without values, to avoid leaking secrets)
             for rem in state.get("remediation", {}).get("value", []):
                 field_names = [f.get("name") for f in rem.get("value", [])]
-                _LOGGER.warning(
+                _LOGGER.debug(
                     "  form '%s' href=%s fields=%s",
                     rem.get("name"),
                     rem.get("href"),
@@ -211,7 +211,7 @@ class EnecoApiClient:
                 return state
 
             for msg in state.get("messages", {}).get("value", []):
-                _LOGGER.warning("Okta message: %s", msg.get("message", msg))
+                _LOGGER.debug("Okta message: %s", msg.get("message", msg))
 
             remediations = state.get("remediation", {}).get("value", [])
             if not remediations:
@@ -238,7 +238,7 @@ class EnecoApiClient:
                 elif name == "credentials":
                     if password_submitted:
                         # A second credentials challenge after password = email TOTP
-                        _LOGGER.warning("Eneco IDX — email TOTP challenge detected at step %d", i)
+                        _LOGGER.debug("Eneco IDX — email TOTP challenge detected at step %d", i)
                         totp_needed = True
                         break
                     post[name] = {"passcode": password}
@@ -262,7 +262,7 @@ class EnecoApiClient:
                 self._pending_totp_state = state
                 raise EnecoTotpRequired()
 
-            _LOGGER.warning(
+            _LOGGER.debug(
                 "Eneco IDX step %d — posting to %s with keys: %s",
                 i,
                 href,
