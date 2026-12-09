@@ -9,3 +9,4 @@ OKTA_BASE = "https://inloggen.eneco.nl"
 CONF_SESSION_COOKIES = "session_cookies"
 
 UPDATE_INTERVAL_MINUTES = 30
+PRODUCTS_REFRESH_HOURS = 6

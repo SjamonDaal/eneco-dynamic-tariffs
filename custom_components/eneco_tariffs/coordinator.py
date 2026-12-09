@@ -11,8 +11,7 @@ from yarl import URL
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ConfigEntryAuthFailed
-from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 
 from .const import (
     API_BASE,
@@ -22,6 +21,7 @@ from .const import (
     DYNAMIC_PRICES_URL,
     ENECO_WEB_BASE,
     OKTA_BASE,
+    PRODUCTS_REFRESH_HOURS,
     UPDATE_INTERVAL_MINUTES,
 )
 
@@ -30,6 +30,10 @@ _LOGGER = logging.getLogger(__name__)
 
 class EnecoAuthError(Exception):
     """Raised when Eneco authentication fails."""
+
+
+class EnecoServiceError(Exception):
+    """Raised when the Eneco site misbehaves during login; credentials may still be valid."""
 
 
 class EnecoTotpRequired(Exception):
@@ -87,7 +91,7 @@ class EnecoApiClient:
             csrf_data = await resp.json(content_type=None)
         csrf_token = csrf_data.get("csrfToken")
         if not csrf_token:
-            raise EnecoAuthError("Could not obtain CSRF token from Eneco")
+            raise EnecoServiceError("Could not obtain CSRF token from Eneco")
 
         async with session.post(
             f"{ENECO_WEB_BASE}/api/auth/signin/okta/",
@@ -100,14 +104,14 @@ class EnecoApiClient:
             okta_init = await resp.json(content_type=None)
         okta_url = okta_init.get("url")
         if not okta_url:
-            raise EnecoAuthError("No Okta redirect URL received from NextAuth")
+            raise EnecoServiceError("No Okta redirect URL received from NextAuth")
 
         async with session.get(okta_url) as resp:
             okta_html = await resp.text()
 
         m = re.search(r'"stateToken"\s*:\s*"(.*?)"', okta_html)
         if not m:
-            raise EnecoAuthError("Okta stateToken not found in login page HTML")
+            raise EnecoServiceError("Okta stateToken not found in login page HTML")
         # Okta embeds the token as a JSON string — decode escape sequences
         state_token = _unescape_okta_string(m.group(1))
 
@@ -260,7 +264,7 @@ class EnecoApiClient:
 
             if totp_needed:
                 self._pending_totp_state = state
-                raise EnecoTotpRequired()
+                raise EnecoTotpRequired("Eneco requires an email verification code")
 
             _LOGGER.debug(
                 "Eneco IDX step %d — posting to %s with keys: %s",
@@ -282,7 +286,7 @@ class EnecoApiClient:
         """Follow the success URL and extract the ID token + account IDs."""
         success_href = state.get("success", {}).get("href")
         if not success_href:
-            raise EnecoAuthError("Okta success state has no href")
+            raise EnecoServiceError("Okta success state has no href")
 
         async with session.get(success_href) as resp:
             success_html = await resp.text()
@@ -297,9 +301,9 @@ class EnecoApiClient:
             self._account_id = m.group(1)
 
         if not self._token:
-            raise EnecoAuthError("idToken not found in post-authentication page")
+            raise EnecoServiceError("idToken not found in post-authentication page")
         if not self._customer_id or not self._account_id:
-            raise EnecoAuthError("Customer/account IDs not found in post-authentication page")
+            raise EnecoServiceError("Customer/account IDs not found in post-authentication page")
 
         _LOGGER.debug(
             "Authenticated — customer=%s account=%s",
@@ -443,14 +447,16 @@ class EnecoApiClient:
             return await resp.json(content_type=None)
 
     async def get_dynamic_prices(self, date: str) -> dict[str, Any]:
-        """Fetch all-in hourly prices (incl. VAT) for the given local date."""
+        """Fetch all-in hourly prices (incl. VAT) for the given local date.
+
+        The endpoint is public: it needs only the API key. Sending no bearer
+        token keeps prices working while the login is broken or expired.
+        """
         session = await self._get_session()
         params = {"start": date, "interval": "Hour", "aggregation": "Day"}
         async with session.get(
-            DYNAMIC_PRICES_URL, params=params, headers=self._api_headers
+            DYNAMIC_PRICES_URL, params=params, headers={"apikey": API_KEY}
         ) as resp:
-            if resp.status == 401:
-                raise EnecoAuthError("API token rejected (401)")
             resp.raise_for_status()
             return await resp.json(content_type=None)
 
@@ -486,54 +492,90 @@ class EnecoCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.entry = entry
         self._client = EnecoApiClient()
         self._authenticated = False
+        # Set after Okta rejects the credentials. Retrying a rejected password
+        # every poll risks an account lockout; the reauth flow reloads the
+        # entry, which creates a new coordinator and clears this.
+        self._login_blocked = False
+        self._products: dict[str, Any] = {}
+        self._products_fetched: datetime | None = None
 
     async def _async_update_data(self) -> dict[str, Any]:
+        today = datetime.now().strftime("%Y-%m-%d")
+        tomorrow = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")
+        raw: dict[str, Any] = {"products": await self._get_products()}
+
+        try:
+            raw["prices_today"] = await self._client.get_dynamic_prices(today)
+            _LOGGER.debug("Eneco dynamic prices (today) fetched")
+        except Exception as err:
+            _LOGGER.warning("Failed to fetch Eneco dynamic prices (today): %s", err)
+
+        try:
+            raw["prices_tomorrow"] = await self._client.get_dynamic_prices(tomorrow)
+            _LOGGER.debug("Eneco dynamic prices (tomorrow) fetched")
+        except Exception as err:
+            _LOGGER.debug("No Eneco dynamic prices for tomorrow yet: %s", err)
+
+        return _parse_tariff_data(raw)
+
+    async def _get_products(self) -> dict[str, Any]:
+        """Return the contract products, logging in only when they are stale.
+
+        Products change rarely, so they are cached for hours instead of being
+        fetched every poll. Every fetch may need a full Okta login.
+        Login problems never fail the update: the prices do not need a login.
+        """
+        if self._login_blocked:
+            return self._products
+        if self._products_fetched is not None and datetime.now(
+            timezone.utc
+        ) - self._products_fetched < timedelta(hours=PRODUCTS_REFRESH_HOURS):
+            return self._products
+
         try:
             if not self._authenticated:
                 await self._authenticate()
-            else:
-                # Proactively refresh the token on every cycle so the session
-                # stays alive and we catch expiry before hitting a 401.
-                refresh = await self._client.refresh_token_from_session()
-                if refresh is True:
-                    # Session still valid — persist the refreshed cookies
-                    await self._save_cookies()
-                elif refresh is False:
-                    # Session has expired — full re-auth before fetching
-                    _LOGGER.debug("Session expired, re-authenticating proactively")
-                    self._authenticated = False
-                    await self._client.close()
-                    self._client = EnecoApiClient()
-                    self.hass.config_entries.async_update_entry(
-                        self.entry,
-                        data={k: v for k, v in self.entry.data.items() if k != CONF_SESSION_COOKIES},
-                    )
-                    await self._authenticate()
-                # refresh is None → network error, proceed with existing token
-            return await self._fetch_data()
-
-        except EnecoAuthError as err:
-            self._authenticated = False
-            _LOGGER.debug("Auth error, retrying with fresh client: %s", err)
-            await self._client.close()
-            self._client = EnecoApiClient()
-            # Remove stored cookies so the retry does a full auth rather than
-            # restoring the same stale session that just produced the 401
-            self.hass.config_entries.async_update_entry(
-                self.entry,
-                data={k: v for k, v in self.entry.data.items() if k != CONF_SESSION_COOKIES},
-            )
             try:
-                await self._authenticate()
-                return await self._fetch_data()
-            except (EnecoAuthError, EnecoTotpRequired) as retry_err:
-                raise ConfigEntryAuthFailed(str(retry_err)) from retry_err
-
-        except ConfigEntryAuthFailed:
-            raise
-
+                products = await self._client.get_products()
+            except EnecoAuthError:
+                # The token from the previous fetch has expired
+                if await self._client.refresh_token_from_session() is not True:
+                    await self._reset_client()
+                    await self._authenticate()
+                try:
+                    products = await self._client.get_products()
+                except EnecoAuthError as err:
+                    # Okta accepted the password, so this is not a credential problem
+                    raise EnecoServiceError(f"Token rejected right after login: {err}") from err
+        except (EnecoAuthError, EnecoTotpRequired) as err:
+            self._login_blocked = True
+            await self._reset_client()
+            _LOGGER.warning(
+                "Eneco login rejected, contract rate paused until re-authentication "
+                "(prices keep updating): %s",
+                err,
+            )
+            self.entry.async_start_reauth(self.hass)
+            return self._products
         except Exception as err:
-            raise UpdateFailed(f"Error communicating with Eneco: {err}") from err
+            _LOGGER.warning("Failed to fetch Eneco products, will retry next update: %s", err)
+            return self._products
+
+        self._products = products
+        self._products_fetched = datetime.now(timezone.utc)
+        await self._save_cookies()
+        _LOGGER.debug("Eneco products fetched")
+        return products
+
+    async def _reset_client(self) -> None:
+        """Start over with an empty cookie jar and no stored session."""
+        self._authenticated = False
+        await self._client.close()
+        self._client = EnecoApiClient()
+        self.hass.config_entries.async_update_entry(
+            self.entry,
+            data={k: v for k, v in self.entry.data.items() if k != CONF_SESSION_COOKIES},
+        )
 
     async def _authenticate(self) -> None:
         """Authenticate, preferring stored session cookies over full re-auth."""
@@ -550,17 +592,12 @@ class EnecoCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             await self._client.close()
             self._client = EnecoApiClient()
 
-        # Full auth — will raise ConfigEntryAuthFailed if TOTP is needed
-        # (TOTP must be handled via the config flow, not here)
-        try:
-            await self._client.authenticate(
-                self.entry.data[CONF_USERNAME],
-                self.entry.data[CONF_PASSWORD],
-            )
-        except EnecoTotpRequired as err:
-            raise ConfigEntryAuthFailed(
-                "Eneco requires email verification. Please re-configure the integration."
-            ) from err
+        # EnecoTotpRequired propagates: the code can only be entered in the
+        # config flow, so the caller starts a reauth.
+        await self._client.authenticate(
+            self.entry.data[CONF_USERNAME],
+            self.entry.data[CONF_PASSWORD],
+        )
 
         self._authenticated = True
         await self._save_cookies()
@@ -572,37 +609,6 @@ class EnecoCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 self.entry,
                 data={**self.entry.data, CONF_SESSION_COOKIES: cookies},
             )
-
-    async def _fetch_data(self) -> dict[str, Any]:
-        today = datetime.now().strftime("%Y-%m-%d")
-        tomorrow = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")
-        raw: dict[str, Any] = {}
-
-        try:
-            raw["products"] = await self._client.get_products()
-            _LOGGER.debug("Eneco products fetched")
-        except EnecoAuthError:
-            raise
-        except Exception as err:
-            _LOGGER.warning("Failed to fetch Eneco products: %s", err)
-
-        try:
-            raw["prices_today"] = await self._client.get_dynamic_prices(today)
-            _LOGGER.debug("Eneco dynamic prices (today) fetched")
-        except EnecoAuthError:
-            raise
-        except Exception as err:
-            _LOGGER.warning("Failed to fetch Eneco dynamic prices (today): %s", err)
-
-        try:
-            raw["prices_tomorrow"] = await self._client.get_dynamic_prices(tomorrow)
-            _LOGGER.debug("Eneco dynamic prices (tomorrow) fetched")
-        except EnecoAuthError:
-            raise
-        except Exception as err:
-            _LOGGER.debug("No Eneco dynamic prices for tomorrow yet: %s", err)
-
-        return _parse_tariff_data(raw)
 
     async def async_shutdown(self) -> None:
         await self._client.close()
