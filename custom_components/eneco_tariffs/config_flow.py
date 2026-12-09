@@ -8,7 +8,12 @@ from homeassistant.config_entries import ConfigEntry, ConfigFlow, ConfigFlowResu
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 
 from .const import CONF_SESSION_COOKIES, DOMAIN
-from .coordinator import EnecoApiClient, EnecoAuthError, EnecoTotpRequired
+from .coordinator import (
+    EnecoApiClient,
+    EnecoAuthError,
+    EnecoServiceError,
+    EnecoTotpRequired,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -65,6 +70,11 @@ class EnecoConfigFlow(ConfigFlow, domain=DOMAIN):
                 errors["base"] = "invalid_auth"
                 await self._client.close()
                 self._client = None
+            except EnecoServiceError as err:
+                _LOGGER.warning("Eneco login page did not respond as expected: %s", err)
+                errors["base"] = "cannot_connect"
+                await self._client.close()
+                self._client = None
             except Exception:
                 _LOGGER.exception("Unexpected error during Eneco re-authentication")
                 errors["base"] = "cannot_connect"
@@ -107,6 +117,11 @@ class EnecoConfigFlow(ConfigFlow, domain=DOMAIN):
                 errors["base"] = "invalid_auth"
                 await self._client.close()
                 self._client = None
+            except EnecoServiceError as err:
+                _LOGGER.warning("Eneco login page did not respond as expected: %s", err)
+                errors["base"] = "cannot_connect"
+                await self._client.close()
+                self._client = None
             except Exception:
                 _LOGGER.exception("Unexpected error during Eneco authentication")
                 errors["base"] = "cannot_connect"
@@ -135,6 +150,9 @@ class EnecoConfigFlow(ConfigFlow, domain=DOMAIN):
             except EnecoAuthError as err:
                 _LOGGER.warning("Eneco TOTP verification failed: %s", err)
                 errors["base"] = "invalid_totp"
+            except EnecoServiceError as err:
+                _LOGGER.warning("Eneco login page did not respond as expected: %s", err)
+                errors["base"] = "cannot_connect"
             except Exception:
                 _LOGGER.exception("Unexpected error during Eneco TOTP verification")
                 errors["base"] = "cannot_connect"
