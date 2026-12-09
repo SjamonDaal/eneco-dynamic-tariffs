@@ -4,6 +4,7 @@ import json
 import logging
 import re
 from datetime import datetime, timedelta, timezone
+from http.cookies import SimpleCookie
 from typing import Any
 
 import aiohttp
@@ -315,58 +316,54 @@ class EnecoApiClient:
     # Session-cookie persistence (avoids repeated TOTP on restart)
     # ------------------------------------------------------------------
 
-    def get_session_cookies(self) -> list[dict[str, str]]:
-        """Return current session cookies as a JSON-serialisable list.
-
-        Preserves the host each cookie was set on so restoration can associate
-        it with the correct domain — including cookies that have no explicit
-        Domain attribute in their Set-Cookie header.
-        """
+    def get_session_cookies(self) -> list[dict[str, Any]]:
+        """Return current session cookies as a JSON-serialisable list."""
         if not self._session or self._session.closed:
             return []
-        cookies = []
         jar = self._session.cookie_jar
-        try:
-            # aiohttp stores cookies as {host: SimpleCookie} internally.
-            # Iterating this way gives us the host context that the public
-            # iterator drops, which is essential for domain-less cookies.
-            for host, simple_cookie in jar._cookies.items():
-                for name, morsel in simple_cookie.items():
-                    cookies.append(
-                        {
-                            "name": name,
-                            "value": morsel.value,
-                            "url": f"https://{host}/",
-                            "domain": morsel.get("domain") or "",
-                            "path": morsel.get("path") or "/",
-                        }
-                    )
-        except AttributeError:
-            # Fallback if aiohttp internals change
-            for cookie in jar:
-                cookies.append(
-                    {
-                        "name": cookie.key,
-                        "value": cookie.value,
-                        "domain": cookie.get("domain") or "",
-                        "path": cookie.get("path") or "/",
-                    }
-                )
+        # aiohttp has no public API for the host-only flag. Without it a
+        # host-only cookie is restored as a domain cookie, which is broader
+        # than the server asked for but still works.
+        host_only: set[tuple[str, str]] = getattr(jar, "_host_only_cookies", set())
+        cookies = []
+        for morsel in jar:
+            # The jar always fills in domain and path when it stores a cookie
+            domain = morsel["domain"]
+            if not domain:
+                continue
+            cookies.append(
+                {
+                    "name": morsel.key,
+                    "value": morsel.value,
+                    "domain": domain,
+                    "path": morsel["path"] or "/",
+                    "host_only": (domain, morsel.key) in host_only,
+                    "secure": bool(morsel["secure"]),
+                    "expires": morsel["expires"] or "",
+                }
+            )
         return cookies
 
-    async def restore_session_cookies(self, cookies: list[dict[str, str]]) -> None:
+    async def restore_session_cookies(self, cookies: list[dict[str, Any]]) -> None:
         """Load stored cookies into the session jar."""
         session = await self._get_session()
         for c in cookies:
-            url_str = c.get("url", "")
-            domain = c.get("domain", "").lstrip(".")
-            if url_str:
-                url = URL(url_str)
-            elif domain:
-                url = URL(f"https://{domain}/")
-            else:
+            domain = str(c.get("domain", "")).lstrip(".")
+            name = c.get("name")
+            if not domain or not name:
                 continue
-            session.cookie_jar.update_cookies({c["name"]: c["value"]}, url)
+            path = c.get("path") or "/"
+            jar_cookie: SimpleCookie = SimpleCookie()
+            jar_cookie[name] = c.get("value", "")
+            morsel = jar_cookie[name]
+            morsel["path"] = path
+            if not c.get("host_only"):
+                morsel["domain"] = domain
+            if c.get("secure"):
+                morsel["secure"] = True
+            if c.get("expires"):
+                morsel["expires"] = c["expires"]
+            session.cookie_jar.update_cookies(jar_cookie, URL(f"https://{domain}{path}"))
 
     async def refresh_token_from_session(self) -> bool | None:
         """Obtain a fresh idToken from the NextAuth session endpoint.
