@@ -18,7 +18,7 @@
       },
       "reauth_confirm": {
         "title": "Re-authenticate with Eneco",
-        "description": "The session for {username} has expired. Enter your password to reconnect.",
+        "description": "Eneco needs you to log in again as {username}. Prices keep updating until then, but the contract rate is paused. Enter your password. If Eneco sends a code by email, you enter it in the next step.",
         "data": {
           "password": "Password"
         }
@@ -30,7 +30,8 @@
       "cannot_connect": "Unable to connect to Eneco. Please try again later."
     },
     "abort": {
-      "already_configured": "This Eneco account is already configured."
+      "already_configured": "This Eneco account is already configured.",
+      "reauth_successful": "Re-authentication was successful."
     }
   }
 }

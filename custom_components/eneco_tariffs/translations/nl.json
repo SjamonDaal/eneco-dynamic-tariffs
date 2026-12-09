@@ -18,7 +18,7 @@
       },
       "reauth_confirm": {
         "title": "Opnieuw inloggen bij Eneco",
-        "description": "De sessie voor {username} is verlopen. Voer je wachtwoord in om opnieuw verbinding te maken.",
+        "description": "Eneco vraagt je opnieuw in te loggen als {username}. De prijzen worden intussen bijgewerkt, maar het contracttarief is gepauzeerd. Voer je wachtwoord in. Stuurt Eneco een code per e-mail, dan vul je die in de volgende stap in.",
         "data": {
           "password": "Wachtwoord"
         }
@@ -30,7 +30,8 @@
       "cannot_connect": "Kan geen verbinding maken met Eneco. Probeer het later opnieuw."
     },
     "abort": {
-      "already_configured": "Dit Eneco-account is al geconfigureerd."
+      "already_configured": "Dit Eneco-account is al geconfigureerd.",
+      "reauth_successful": "Opnieuw inloggen is gelukt."
     }
   }
 }

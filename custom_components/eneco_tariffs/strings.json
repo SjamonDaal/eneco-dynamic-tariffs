@@ -15,6 +15,13 @@
         "data": {
           "totp_code": "Verification code"
         }
+      },
+      "reauth_confirm": {
+        "title": "Re-authenticate with Eneco",
+        "description": "Eneco needs you to log in again as {username}. Prices keep updating until then, but the contract rate is paused. Enter your password. If Eneco sends a code by email, you enter it in the next step.",
+        "data": {
+          "password": "Password"
+        }
       }
     },
     "error": {
@@ -23,7 +30,8 @@
       "cannot_connect": "Unable to connect to Eneco. Please try again later."
     },
     "abort": {
-      "already_configured": "This Eneco account is already configured."
+      "already_configured": "This Eneco account is already configured.",
+      "reauth_successful": "Re-authentication was successful."
     }
   }
 }
