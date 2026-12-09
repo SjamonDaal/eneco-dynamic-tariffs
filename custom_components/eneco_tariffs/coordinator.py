@@ -392,7 +392,7 @@ class EnecoApiClient:
 
             self._token = id_token
 
-            data_str = str(data)
+            data_str = json.dumps(data)
             if m := re.search(r'"customerId"\s*:\s*(\d+)', data_str):
                 self._customer_id = m.group(1)
             if m := re.search(r'"accountId"\s*:\s*(\d+)', data_str):
