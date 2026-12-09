@@ -530,20 +530,7 @@ class EnecoCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             return self._products
 
         try:
-            if not self._authenticated:
-                await self._authenticate()
-            try:
-                products = await self._client.get_products()
-            except EnecoAuthError:
-                # The token from the previous fetch has expired
-                if await self._client.refresh_token_from_session() is not True:
-                    await self._reset_client()
-                    await self._authenticate()
-                try:
-                    products = await self._client.get_products()
-                except EnecoAuthError as err:
-                    # Okta accepted the password, so this is not a credential problem
-                    raise EnecoServiceError(f"Token rejected right after login: {err}") from err
+            products = await self._fetch_products()
         except (EnecoAuthError, EnecoTotpRequired) as err:
             self._login_blocked = True
             await self._reset_client()
@@ -564,6 +551,37 @@ class EnecoCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         _LOGGER.debug("Eneco products fetched")
         return products
 
+    async def _fetch_products(self) -> dict[str, Any]:
+        """Fetch products, escalating from the current token to a full login."""
+        if not self._authenticated and await self._authenticate():
+            try:
+                return await self._client.get_products()
+            except EnecoAuthError as err:
+                # Okta accepted the password, so this is not a credential problem
+                raise EnecoServiceError(f"Token rejected right after login: {err}") from err
+
+        try:
+            return await self._client.get_products()
+        except EnecoAuthError:
+            _LOGGER.debug("Eneco token rejected, refreshing it from the session")
+
+        refreshed = await self._client.refresh_token_from_session()
+        if refreshed is None:
+            raise EnecoServiceError("Eneco session endpoint unreachable")
+        if refreshed:
+            try:
+                return await self._client.get_products()
+            except EnecoAuthError:
+                # The session can keep handing out the same expired token
+                _LOGGER.debug("Refreshed Eneco token also rejected, logging in again")
+
+        await self._reset_client()
+        await self._login()
+        try:
+            return await self._client.get_products()
+        except EnecoAuthError as err:
+            raise EnecoServiceError(f"Token rejected right after login: {err}") from err
+
     async def _reset_client(self) -> None:
         """Start over with an empty cookie jar and no stored session."""
         self._authenticated = False
@@ -574,28 +592,36 @@ class EnecoCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             data={k: v for k, v in self.entry.data.items() if k != CONF_SESSION_COOKIES},
         )
 
-    async def _authenticate(self) -> None:
-        """Authenticate, preferring stored session cookies over full re-auth."""
+    async def _authenticate(self) -> bool:
+        """Authenticate, preferring the stored session. Return True after a full login."""
         stored_cookies: list[dict] = self.entry.data.get(CONF_SESSION_COOKIES, [])
 
         if stored_cookies:
             await self._client.restore_session_cookies(stored_cookies)
-            if await self._client.refresh_token_from_session() is True:
+            restored = await self._client.refresh_token_from_session()
+            if restored is None:
+                # A full login now could demand an email code and throw away
+                # a session that is probably still valid.
+                raise EnecoServiceError("Eneco session endpoint unreachable")
+            if restored:
                 _LOGGER.debug("Eneco session restored from stored cookies")
                 self._authenticated = True
-                return
-            _LOGGER.debug("Stored session expired, clearing cookies and falling back to full auth")
-            # Clear stale cookies so they don't interfere with the Okta login redirect
+                return False
+            _LOGGER.debug("Stored session expired, falling back to full login")
+            # Stale cookies interfere with the Okta login redirect
             await self._client.close()
             self._client = EnecoApiClient()
 
+        await self._login()
+        return True
+
+    async def _login(self) -> None:
         # EnecoTotpRequired propagates: the code can only be entered in the
         # config flow, so the caller starts a reauth.
         await self._client.authenticate(
             self.entry.data[CONF_USERNAME],
             self.entry.data[CONF_PASSWORD],
         )
-
         self._authenticated = True
         await self._save_cookies()
 
