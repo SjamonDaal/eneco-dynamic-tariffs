@@ -402,7 +402,7 @@ class EnecoApiClient:
                     return None
                 data = await resp.json(content_type=None)
 
-            _LOGGER.debug("NextAuth session response: %s", data)
+            _LOGGER.debug("NextAuth session response keys: %s", sorted(data))
 
             id_token = (
                 data.get("idToken")
