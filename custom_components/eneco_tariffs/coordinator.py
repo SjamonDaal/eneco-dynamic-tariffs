@@ -516,6 +516,10 @@ class EnecoCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._login_blocked = False
         self._products: dict[str, Any] = {}
         self._products_fetched: datetime | None = None
+        # Polls to skip after failed product fetches, so a broken Eneco login
+        # page is not hit with a full login every 30 minutes.
+        self._products_failures = 0
+        self._products_skip_polls = 0
 
     async def _async_update_data(self) -> dict[str, Any]:
         today = datetime.now().strftime("%Y-%m-%d")
@@ -551,6 +555,9 @@ class EnecoCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             if self._authenticated:
                 await self._keep_session_alive()
             return self._products
+        if self._products_skip_polls:
+            self._products_skip_polls -= 1
+            return self._products
 
         try:
             products = await self._fetch_products()
@@ -565,9 +572,19 @@ class EnecoCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self.entry.async_start_reauth(self.hass)
             return self._products
         except Exception as err:
-            _LOGGER.warning("Failed to fetch Eneco products, will retry next update: %s", err)
+            self._products_failures += 1
+            self._products_skip_polls = min(
+                2 ** (self._products_failures - 1) - 1,
+                PRODUCTS_REFRESH_HOURS * 60 // UPDATE_INTERVAL_MINUTES - 1,
+            )
+            _LOGGER.warning(
+                "Failed to fetch Eneco products, retrying in %d minutes: %s",
+                (self._products_skip_polls + 1) * UPDATE_INTERVAL_MINUTES,
+                err,
+            )
             return self._products
 
+        self._products_failures = 0
         self._products = products
         self._products_fetched = datetime.now(timezone.utc)
         await self._save_cookies()

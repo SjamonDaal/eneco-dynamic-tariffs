@@ -117,7 +117,7 @@ Data is refreshed every 30 minutes. Electricity prices update hourly on the EPEX
 
 The dynamic prices come from a public Eneco endpoint and do not need a login. Only the contract rate (`electricity_rate`, and the gas price fallback) needs your Mijn Eneco login. The integration fetches it at most every 6 hours.
 
-If Eneco rejects the login (wrong password, or an email code is required), Home Assistant shows a re-authentication repair. Until you complete it, the prices keep updating and the contract rate keeps its last value. Temporary Eneco outages during login do not trigger a re-authentication. The integration retries at the next update.
+If Eneco rejects the login (wrong password, or an email code is required), Home Assistant shows a re-authentication repair. Until you complete it, the prices keep updating and the contract rate keeps its last value. Temporary Eneco outages during login do not trigger a re-authentication. The integration retries after 30 minutes. After each further failure it waits twice as long, up to 6 hours.
 
 ## Troubleshooting
 
