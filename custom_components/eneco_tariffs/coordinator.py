@@ -548,6 +548,8 @@ class EnecoCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if self._products_fetched is not None and datetime.now(
             timezone.utc
         ) - self._products_fetched < timedelta(hours=PRODUCTS_REFRESH_HOURS):
+            if self._authenticated:
+                await self._keep_session_alive()
             return self._products
 
         try:
@@ -571,6 +573,19 @@ class EnecoCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         await self._save_cookies()
         _LOGGER.debug("Eneco products fetched")
         return products
+
+    async def _keep_session_alive(self) -> None:
+        """Touch the session between product fetches.
+
+        Without this the session sits idle for hours, and if Eneco ends idle
+        sessions sooner, every product fetch needs a full login.
+        """
+        refreshed = await self._client.refresh_token_from_session()
+        if refreshed:
+            await self._save_cookies()
+        elif refreshed is False:
+            _LOGGER.debug("Eneco session ended, the next products fetch logs in again")
+            self._authenticated = False
 
     async def _fetch_products(self) -> dict[str, Any]:
         """Fetch products, escalating from the current token to a full login."""
