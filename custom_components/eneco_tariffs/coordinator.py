@@ -17,6 +17,8 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from .const import (
     API_BASE,
     API_KEY,
+    CONF_ACCOUNT_ID,
+    CONF_CUSTOMER_ID,
     CONF_SESSION_COOKIES,
     DOMAIN,
     DYNAMIC_PRICES_URL,
@@ -344,6 +346,25 @@ class EnecoApiClient:
             )
         return cookies
 
+    @property
+    def account_ids(self) -> dict[str, str]:
+        """Return the customer and account IDs known to this client."""
+        ids = {}
+        if self._customer_id:
+            ids[CONF_CUSTOMER_ID] = self._customer_id
+        if self._account_id:
+            ids[CONF_ACCOUNT_ID] = self._account_id
+        return ids
+
+    def set_account_ids(self, customer_id: str | None, account_id: str | None) -> None:
+        """Preset IDs from an earlier login.
+
+        The session endpoint is not known to always include them, and the
+        token alone cannot fetch products.
+        """
+        self._customer_id = customer_id
+        self._account_id = account_id
+
     async def restore_session_cookies(self, cookies: list[dict[str, Any]]) -> None:
         """Load stored cookies into the session jar."""
         session = await self._get_session()
@@ -597,6 +618,9 @@ class EnecoCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         stored_cookies: list[dict] = self.entry.data.get(CONF_SESSION_COOKIES, [])
 
         if stored_cookies:
+            self._client.set_account_ids(
+                self.entry.data.get(CONF_CUSTOMER_ID), self.entry.data.get(CONF_ACCOUNT_ID)
+            )
             await self._client.restore_session_cookies(stored_cookies)
             restored = await self._client.refresh_token_from_session()
             if restored is None:
@@ -630,7 +654,11 @@ class EnecoCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if cookies:
             self.hass.config_entries.async_update_entry(
                 self.entry,
-                data={**self.entry.data, CONF_SESSION_COOKIES: cookies},
+                data={
+                    **self.entry.data,
+                    CONF_SESSION_COOKIES: cookies,
+                    **self._client.account_ids,
+                },
             )
 
     async def async_shutdown(self) -> None:

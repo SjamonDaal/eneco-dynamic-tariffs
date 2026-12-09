@@ -7,6 +7,8 @@ DYNAMIC_PRICES_URL = f"{API_BASE}/dxpweb/public/nl/eneco/dynamic/prices"
 OKTA_BASE = "https://inloggen.eneco.nl"
 
 CONF_SESSION_COOKIES = "session_cookies"
+CONF_CUSTOMER_ID = "customer_id"
+CONF_ACCOUNT_ID = "account_id"
 
 UPDATE_INTERVAL_MINUTES = 30
 PRODUCTS_REFRESH_HOURS = 6

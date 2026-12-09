@@ -154,6 +154,7 @@ class EnecoConfigFlow(ConfigFlow, domain=DOMAIN):
             CONF_USERNAME: self._username,
             CONF_PASSWORD: self._password,
             CONF_SESSION_COOKIES: cookies,
+            **(self._client.account_ids if self._client else {}),
         }
         if self._reauth_entry:
             return self.async_update_reload_and_abort(self._reauth_entry, data=data)
