@@ -538,7 +538,9 @@ class EnecoCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         except Exception as err:
             _LOGGER.debug("No Eneco dynamic prices for tomorrow yet: %s", err)
 
-        return _parse_tariff_data(raw)
+        data = _parse_tariff_data(raw)
+        data["electricity_rate_fetched"] = self._products_fetched
+        return data
 
     async def _get_products(self) -> dict[str, Any]:
         """Return the contract products, logging in only when they are stale.

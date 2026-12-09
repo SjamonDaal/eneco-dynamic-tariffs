@@ -213,4 +213,9 @@ class EnecoSensor(CoordinatorEntity[EnecoCoordinator], SensorEntity):
             prices_tomorrow = self.coordinator.data.get("electricity_prices_tomorrow")
             if prices_tomorrow:
                 attrs["prices_tomorrow"] = prices_tomorrow
+        if self.entity_description.key == "electricity_rate":
+            # The rate is kept while the login is broken, so show its age
+            fetched = self.coordinator.data.get("electricity_rate_fetched")
+            if fetched:
+                attrs["fetched_at"] = fetched.isoformat()
         return attrs or None
